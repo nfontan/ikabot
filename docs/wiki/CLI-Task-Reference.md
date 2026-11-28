@@ -10,8 +10,11 @@ Settings without a default are required. City ids can be listed with `ikabot --c
 | [`alertLowWine`](#alertlowwine) | Alerts / Notifications > Alert wine running out | yes |
 | [`activateMiracle`](#activatemiracle) | Activate miracle | yes |
 | [`activateShrine`](#activateshrine) | Activate Shrine | yes |
+| [`attackBarbarians`](#attackbarbarians) | Attack / Grind barbarians > Simple Attack | yes |
+| [`autoBarbarians`](#autobarbarians) | Attack / Grind barbarians > Auto Grind | yes |
 | [`autoPirate`](#autopirate) | Auto-Pirate | yes |
 | [`buyResources`](#buyresources) | Marketplace > Buy resources | yes |
+| [`constructionList`](#constructionlist) | Construction list | yes |
 | [`consolidateResources`](#consolidateresources) | Consolidate resources | yes |
 | [`distributeResources`](#distributeresources) | Distribute resources | yes |
 | [`dumpWorld`](#dumpworld) | Dump / Monitor world > Dump & Search world | no |
@@ -110,6 +113,68 @@ ikabot --task=activateShrine --config='{"godids": [1], "mode": 2}'
 
 Status: `Activated Dionysus, Plutus @2026-10-31_14-32-05, current favor: 340`, or `Not enough favor @..., re-trying in 3h.`
 
+## attackBarbarians
+
+Attacks the barbarians of an island in rounds, and can collect what is left once their wall is destroyed. The task reads the island, the city, the barbarians and the ships when it starts, and waits for the right moment to send each round.
+
+| Setting | Type | Default | Values |
+|---|---|---|---|
+| `island_id` | island id or `"X:Y"` | — | The island of the barbarians. |
+| `city_id` | city id | — | One of your cities. The troops leave from it. |
+| `plan` | list | — | The rounds, see below. |
+
+Each round of `plan`:
+
+| Setting | Values |
+|---|---|
+| `round` | The battle round it joins. Exactly one round `1`; the others go in round `2` or later, every battle round is 15 minutes. |
+| `units` | The units to send, by id or by their name in the game, e.g. `{"303": 50}`. |
+| `ships` | Ships for the barbarians' resources in this round. `0` by default. All the rounds together cannot use more ships than the account has. |
+| `loot` | `true` only in the last entry: the troops that collect the remaining resources after the battle (they need to destroy the wall). It takes no `round` or `ships`. |
+
+The city must have the units: all the rounds together cannot send more than it has. An unknown unit lists the city's units:
+`plan[0].units 'catapultx' is not a unit of the city. Units: 303 = Hoplite, 308 = Steam Giant, 315 = Spearman, ...`
+
+```bash
+# 50 hoplites in round 1, 20 more in round 3, then 10 spearmen collect the resources
+ikabot --task=attackBarbarians --config='{"island_id": "50:60", "city_id": 1111, "plan": [{"round": 1, "units": {"303": 50}, "ships": 2}, {"round": 3, "units": {"303": 20}}, {"loot": true, "units": {"315": 10}}]}'
+```
+
+Status: `Barbarians [50:60]: waiting to send round 1` while it waits, `Collecting the resources of the barbarians [50:60]`, and `Attack on the barbarians [50:60] finished @...` at the end.
+
+## autoBarbarians
+
+Attacks the barbarians of an island again and again with the waves of a scheme, and collects their resources after each battle. For every attack it uses the part of the scheme for the barbarians' level at that moment, and it stops when they reach a level the scheme does not cover, when the ships are missing for too long or when the city lacks the troops.
+
+| Setting | Type | Default | Values |
+|---|---|---|---|
+| `island_id` | island id or `"X:Y"` | — | The island of the barbarians. |
+| `city_id` | city id | — | One of your cities. The troops leave from it. |
+| `schematic` | text or list | `"default"` | `"default"` is the menu's scheme, for levels 1 to 39. A list is your own scheme, see below. |
+| `float_city_id` | city id | `null` | One of your cities on that island. Only for a scheme that sends units from it (`"from_float": true`). |
+| `send_notifications` | yes/no | `true` | Telegram/Discord messages when each attack starts and when the grind stops. |
+
+Before it starts, the task checks that the barbarians' current level is in the scheme and that the city has every unit the scheme uses:
+`the barbarians of 50:60 are level 45, the schematic covers levels 1-9, 10-19, 20-29, 30-39`
+
+Your own scheme is a list with one entry per range of levels, like the default one:
+
+```json
+[{"level": [1, 9],
+  "looting": {"from_float": false, "units": {"302": 1}},
+  "waves": {"1": {"send": [{"from_float": false, "units": {"302": 90, "304": 21}}]}},
+  "needed_units": {"main": {"302": 90, "304": 21}}}]
+```
+
+`level` is one level or `[from, to]`. `waves` are the battle rounds, by number; each one sends one or more groups of units. `needed_units` is what the city (`main`) and the city on the island (`float`) must have to start an attack; without it, it is every unit the waves send.
+
+```bash
+# the default scheme
+ikabot --task=autoBarbarians --config='{"island_id": "50:60", "city_id": 1111}'
+```
+
+Status: `waiting for availability of (12) boats` while it waits for ships, `Waiting for round (round: 1)` and `Looting remaining resources` during each attack.
+
 ## autoPirate
 
 Does pirate missions from the pirate fortress, one after the other, and solves the captcha of each one.
@@ -173,6 +238,44 @@ ikabot --task=buyResources --config='{"city_id": 1111, "resource": "wine", "amou
 ```
 
 Status: `Buying 3.000 marble for Alpha: waiting for free ships` while no ship is free, `Bought 400 marble for 18 gold from Shop (PlayerTwo) ---> Alpha | ...` after each purchase, and at the end `Bought 3.000 of 3.000 marble for 61.000 gold @...`, with the reason when it bought less.
+
+## constructionList
+
+Expands buildings of a city one after another, and can send the resources they lack from your other cities. When it starts, the task works out what every upgrade costs (with your research and the cost reducers of the city, also the ones it is going to expand) and what the city lacks for each, with the resources it has at that moment.
+
+### Finding a building's position
+
+Each building is given by its `position`, the number of its place in the city, which the game does not show. Two ways to give it:
+
+- **By name**, without the number: the technical name (`"warehouse"`, `"townHall"`) or the name the game shows in your language (`"Depósito"`). With a name, the task takes the first building of the city with that name, so use the number when the city has several of them, as it often happens with warehouses.
+- **By number**: ask the task for the list. Give a name that does not exist, for example `"?"`; the task does not start, and its error lists every building of the city with its position, technical name and level:
+
+```bash
+ikabot --task=constructionList --config='{"city_id": 1111, "buildings": [{"position": "?", "upgradeTo": 1}]}'
+```
+`buildings[0] '?' is not a building of Alpha. Buildings: 0 = Town Hall (townHall, level 22), 1 = Trading Port (port, level 9), 3 = Warehouse (warehouse, level 12), 10 = Warehouse (warehouse, level 10), ...`
+
+### Settings
+
+| Setting | Type | Default | Values |
+|---|---|---|---|
+| `city_id` | city id | — | One of your cities. |
+| `buildings` | list | — | The upgrades, in order: `{"position": ..., "upgradeTo": level}`. `position` is the building's position in the city, its technical name (`warehouse`) or its name in the game; with a name, the first building with that name. |
+| `transport` | object | `null` | Where the missing resources come from, for every building: `{"origins": {"marble": [2222], "wood": [3333, 4444]}, "useFreighters": false, "useRounding": true}`. With `null`, nothing is sent. |
+| `expand` | yes/no | `true` | `false` only sends the resources. |
+
+A building can have its own `transport`, which replaces the top one for it. Only the resources that building lacks are sent, from the cities listed for each resource, in that order. `useRounding` rounds the amounts up (to 100, 500 or 1,000) without taking more than each city has; `useFreighters` sends with freighters.
+
+When the resources are sent, the task waits for them before each level. A building that cannot be expanded that far, or that is already at the level, stops the task before it starts, and so does an unknown building (its error lists the city's buildings, see [Finding a building's position](#finding-a-buildings-position)).
+
+```bash
+# the town hall to 23, then the warehouse at position 10 to 15
+ikabot --task=constructionList --config='{"city_id": 1111, "buildings": [{"position": "townHall", "upgradeTo": 23}, {"position": 10, "upgradeTo": 15}]}'
+# the same, sending the missing marble from 2222 and the missing wood from 3333
+ikabot --task=constructionList --config='{"city_id": 1111, "buildings": [{"position": "townHall", "upgradeTo": 23}], "transport": {"origins": {"marble": [2222], "wood": [3333]}}}'
+```
+
+Status: `Alpha: queued 9 upgrades | all done Nov 28 03:10` when it starts, then `Alpha: Warehouse -> level 11 , ends Nov 27 21:40 , all done Nov 28 03:10` for each level.
 
 ## consolidateResources
 
