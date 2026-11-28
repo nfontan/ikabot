@@ -35,6 +35,7 @@ Ikabot provides automation tools for account maintenance, city management, resou
 |---|---|
 | Set production workers | Adjusts wood and/or luxury resource workers across selected cities. |
 | Set academy workers | Adjusts academy workers across selected cities. |
+| Set temple workers | Adjusts temple priests across selected cities. |
 | Tavern manager | Adjusts tavern wine consumption to manage city satisfaction. |
 | Reorganize city buildings | Reorders city buildings to match a selected template city layout. |
 

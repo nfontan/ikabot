@@ -15,11 +15,16 @@ Settings without a default are required. City ids can be listed with `ikabot --c
 | [`autoPirate`](#autopirate) | Auto-Pirate | yes |
 | [`buyResources`](#buyresources) | Marketplace > Buy resources | yes |
 | [`constructionList`](#constructionlist) | Construction list | yes |
+| [`constructBuilding`](#constructbuilding) | Construct building | yes |
 | [`consolidateResources`](#consolidateresources) | Consolidate resources | yes |
 | [`distributeResources`](#distributeresources) | Distribute resources | yes |
 | [`dumpWorld`](#dumpworld) | Dump / Monitor world > Dump & Search world | no |
+| [`donate`](#donate) | Donate > Donate once | yes |
 | [`donationBot`](#donationbot) | Donate > Donate automatically | yes |
 | [`loginDaily`](#logindaily) | Login daily | yes |
+| [`modifyAcademyWorkers`](#modifyacademyworkers) | Set Workers > Academy | no |
+| [`modifyProduction`](#modifyproduction) | Set Workers > Production | no |
+| [`modifyTempleWorkers`](#modifytempleworkers) | Set Workers > Temple | no |
 | [`research`](#research) | Research > Conduct experiment / Conduct automatically | no |
 | [`resourceTransportManager`](#resourcetransportmanager) | Not in the main menu: Options / Settings > Load custom ikabot module, with its file | yes |
 | [`searchForIslandSpaces`](#searchforislandspaces) | Dump / Monitor world > Monitor islands | yes |
@@ -277,6 +282,27 @@ ikabot --task=constructionList --config='{"city_id": 1111, "buildings": [{"posit
 
 Status: `Alpha: queued 9 upgrades | all done Nov 28 03:10` when it starts, then `Alpha: Warehouse -> level 11 , ends Nov 27 21:40 , all done Nov 28 03:10` for each level.
 
+## constructBuilding
+
+Builds a new building, once, in a free place of a city. The task checks what can be built when it starts.
+
+| Setting | Type | Default | Values |
+|---|---|---|---|
+| `city_id` | city id | — | One of your cities. |
+| `building` | text | — | The building: its technical name (`museum`), its name in the game or its id. |
+| `position` | number | first free place | A free place of the city for that kind of building. |
+
+The city must be able to pay for it. An unknown building lists the ones the city can build; without enough resources, the error says what is missing:
+`building 'theatre' cannot be built in Alpha. Buildings: branchOffice = Trading Post, tavern = Tavern, museum = Museum, ...`
+`Alpha lacks resources to build Palace: 8.000 Wood (has 1.000), 1.700 Marble (has 300)`
+
+```bash
+# a museum in the first free place
+ikabot --task=constructBuilding --config='{"city_id": 1111, "building": "museum"}'
+```
+
+Status: the game's answer, e.g. `Alpha: Museum at position 7: ... @2026-11-28_12-10-05`. From the menu, the answer is shown on screen as before.
+
 ## consolidateResources
 
 Every few hours, sends the resources above a limit from the source cities to a destination city.
@@ -298,6 +324,28 @@ ikabot --task=consolidateResources --config='{"sourceCityIds": [1111, 2222], "de
 ```
 
 Status: `Sent 120,000 resources from Alpha, Beta -> Gamma | Total sent: 480,000 | Next shipment at ...`
+
+## donate
+
+Donates wood once to the saw mill or to the luxury good mine of a city's island.
+
+| Setting | Type | Default | Values |
+|---|---|---|---|
+| `city_id` | city id | — | One of your cities. The wood leaves from it and goes to its island. |
+| `type` | text | — | `"resource"` (the saw mill) or `"tradegood"` (the luxury good mine). |
+| `amount` | number or text | — | Wood to donate, or `"all"` / `"half"` of what the city has when the task donates. |
+
+The task does not start when the city has less wood than `amount`, or when the chosen mine is being upgraded (donations are closed then):
+`the Quarry of Alpha is being upgraded (ends in 3H 20M): donations are not possible now`
+
+```bash
+# 5,000 wood to the saw mill
+ikabot --task=donate --config='{"city_id": 1111, "type": "resource", "amount": 5000}'
+# half of the wood of the city to the luxury good mine
+ikabot --task=donate --config='{"city_id": 1111, "type": "tradegood", "amount": "half"}'
+```
+
+Status: `Donated 5.000 wood to the Saw mill from Alpha @...`.
 
 ## donationBot
 
@@ -403,6 +451,53 @@ ikabot --task=loginDaily --config='{"wine_city": 1111, "wood_city": 2222, "luxur
 ```
 
 Status: `Last activity @2026-11-10_09-55-12, next activity @2026-11-10_21-55-12`, or `Waiting 55s to watch video for wood bonus` while a video plays.
+
+## modifyAcademyWorkers
+
+Sets the scientists of the academy of your cities to a percentage of the most it takes.
+
+| Setting | Type | Default | Values |
+|---|---|---|---|
+| `cities_ids` | list of city ids | all your cities | The cities to set. Each listed city must have an academy; leave it out (or `null`) for every city that has one. |
+| `percentage` | number | `100` | `0` to `100` of the scientists the academy takes. |
+
+```bash
+ikabot --task=modifyAcademyWorkers --config='{"percentage": 50}'
+```
+
+Status: `Scientists set in Alpha, Beta @...`, plus the cities skipped because they have no academy.
+
+## modifyProduction
+
+Sets the workers of the saw mill and/or the luxury good mine of your cities to a percentage of the most they take.
+
+| Setting | Type | Default | Values |
+|---|---|---|---|
+| `cities_ids` | list of city ids | all your cities | The cities to set. |
+| `resources` | text | `"both"` | `"wood"` (saw mill), `"tradegood"` (luxury good mine) or `"both"`. |
+| `percentage` | number | `100` | `0` to `100` of the workers the mine takes. |
+| `overcharge` | yes/no | `false` | Only with `100`: also fill the overcharge. |
+
+```bash
+# every city: 100% of the workers in both mines, with overcharge
+ikabot --task=modifyProduction --config='{"overcharge": true}'
+# two cities: 50% in the saw mill
+ikabot --task=modifyProduction --config='{"cities_ids": [1111, 2222], "resources": "wood", "percentage": 50}'
+```
+
+Status: `Production set in Alpha, Beta @...`.
+
+## modifyTempleWorkers
+
+Sets the priests of the temple of your cities to a percentage of the most it takes. Same settings as [modifyAcademyWorkers](#modifyacademyworkers), with temples.
+
+```bash
+ikabot --task=modifyTempleWorkers --config='{"cities_ids": [1111], "percentage": 100}'
+```
+
+Status: `Priests set in Alpha @...`.
+
+From the menu, the three of them show each city on screen and wait for Enter at the end, as before.
 
 ## research
 
