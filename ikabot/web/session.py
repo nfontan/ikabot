@@ -517,6 +517,23 @@ class Session:
                 return False
             sys.exit('Manual blackbox payload was empty')
 
+    def __report_lobby_challenge_failure(self, stage, challenge_header, challenge_response, last_response):
+        """Logs and prints what Gameforge returned when the lobby challenge could not be
+        handled as an image-drop captcha, so the failure can be diagnosed from a report."""
+
+        def describe(response):
+            if response is None:
+                return "no response"
+            return "HTTP {} {!r}".format(response.status_code, response.text[:500])
+
+        details = "gf-challenge-id header: {!r}; challenge.gameforge.com: {}; image-drop-challenge: {}".format(
+            challenge_header, describe(challenge_response), describe(last_response)
+        )
+        self.logger.error("Lobby captcha failed while %s. %s", stage, details)
+        print("Gameforge asked for a captcha, but ikabot failed while {}.".format(stage))
+        print("Please report this to the ikabot developers, including these details:")
+        print(details)
+
     def __login(self, retries=0):
         if not self.logged:
             banner()
@@ -823,7 +840,12 @@ class Session:
                             "https://spark-web.gameforge.com/api/v2/authProviders/mauth/sessions", json=data
                         )
 
-                        challenge_id = r.headers["gf-challenge-id"].split(";")[0]
+                        if "gf-challenge-id" not in r.headers:
+                            # The retried login no longer asks for a challenge: let the
+                            # token check below handle whatever came back.
+                            break
+                        challenge_header = r.headers["gf-challenge-id"]
+                        challenge_id = challenge_header.split(";")[0]
                         self.headers = {
                             "accept": "*/*",
                             "accept-encoding": "gzip, deflate, br",
@@ -853,11 +875,20 @@ class Session:
                         except Exception as e:
                             pass
 
-                        captcha_time = self.s.get(
+                        challenge_info = self.s.get(
                             "https://image-drop-challenge.gameforge.com/challenge/{}/en-GB".format(
                                 challenge_id
                             )
-                        ).json()["lastUpdated"]
+                        )
+                        try:
+                            captcha_time = challenge_info.json()["lastUpdated"]
+                        except (ValueError, KeyError, TypeError):
+                            # Not an image-drop challenge (or an error response): fall
+                            # through to the login-failure handling below.
+                            self.__report_lobby_challenge_failure(
+                                "loading the captcha", challenge_header, request1, challenge_info
+                            )
+                            break
                         text_image = self.s.get(
                             "https://image-drop-challenge.gameforge.com/challenge/{}/en-GB/text?{}".format(
                                 challenge_id, captcha_time
@@ -924,8 +955,15 @@ class Session:
                                 challenge_id
                             ),
                             json=data,
-                        ).json()
-                        if captcha_sent["status"] == "solved":
+                        )
+                        try:
+                            captcha_status = captcha_sent.json()["status"]
+                        except (ValueError, KeyError, TypeError):
+                            self.__report_lobby_challenge_failure(
+                                "sending the captcha answer", challenge_header, request1, captcha_sent
+                            )
+                            break
+                        if captcha_status == "solved":
                             self.headers = {
                                 "Accept": "*/*",
                                 "Accept-Language": self.accept_language,
