@@ -330,6 +330,18 @@ def do_it(session, save_file=True, send_telegram=False, send_pastebin=False, pas
     # Parse ranking data from the response
     ranking_data = parse_ranking(html)
 
+    if not (ranking_data and "ranking" in ranking_data):
+        debug_path = os.path.join(
+            tempfile.gettempdir(),
+            "pirate_ranking_debug_{}.txt".format(datetime.now().strftime("%Y%m%d_%H%M%S_%f")),
+        )
+        try:
+            with open(debug_path, "w", encoding="utf-8") as f:
+                f.write(html)
+            print("Unparsed ranking response saved to: {}".format(debug_path))
+        except OSError as e:
+            print("Could not save the unparsed response: {}".format(e))
+
     # Detect a fetch that came back byte-identical to the last successful run
     # on a different day - almost always means we got a stale/cached response
     # rather than the ranking genuinely freezing (real Puntos de rapiña move
@@ -357,6 +369,7 @@ def do_it(session, save_file=True, send_telegram=False, send_pastebin=False, pas
     # Check if ranking data is valid
     skip_coordinates = stale_detected
     zero_points = False
+    parse_failed = False
     if ranking_data and "ranking" in ranking_data and not stale_detected:
         ranking = ranking_data["ranking"]
         own_username = session.username if hasattr(session, 'username') else None
@@ -380,7 +393,7 @@ def do_it(session, save_file=True, send_telegram=False, send_pastebin=False, pas
         # If no ranking data or parsing failed, skip coordinates
         print("Ranking data could not be parsed or is invalid. Skipping coordinate collection.")
         skip_coordinates = True
-        zero_points = True
+        parse_failed = True
 
     # Get coordinates for each player (skip if ranking seems invalid)
     if ranking_data and "ranking" in ranking_data and not skip_coordinates:
@@ -474,19 +487,21 @@ def do_it(session, save_file=True, send_telegram=False, send_pastebin=False, pas
         print("Ranking update skipped (stale data).")
         return
 
-    # An account with 0 points has no row in the ranking, which shows up here
-    # as a parse failure (or as an explicit 0 entry), so alert about it.
-    if zero_points:
+    if zero_points or parse_failed:
+        if zero_points:
+            reason = "this account has 0 points in the ranking."
+        else:
+            reason = "the ranking could not be read."
         try:
             sendToBot(
                 session,
-                "Pirate Ranking: this account has 0 points in the ranking "
-                "(no ranking entry found or it could not be parsed).\n"
-                "City: {} | Fortress Level: {}".format(city_with_max["name"], max_level),
+                "Pirate Ranking: {}\nCity: {} | Fortress Level: {}".format(
+                    reason, city_with_max["name"], max_level
+                ),
             )
-            print("0-points alert sent to Telegram")
+            print("Ranking alert sent to Telegram")
         except Exception as e:
-            print("Error sending 0-points alert to Telegram: {}".format(e))
+            print("Error sending ranking alert to Telegram: {}".format(e))
 
     # Send to Telegram
     if send_telegram:
@@ -736,15 +751,14 @@ def parse_ranking_from_html(html):
         if 'class="place"' not in li_content and 'class="place"' not in ul_content:
             continue
         
-        # Extract position
-        pos_match = re.search(r'<span class="place"[^>]*>(\d+)\s*\.</span>', li_content)
-        if not pos_match:
-            pos_match = re.search(r'class="place"[^>]*>(\d+)\s*\.', li_content)
+        # Extract position. Both numbers may carry a thousands separator
+        # ("1 119", with a non-breaking space) from 1000 up.
+        pos_match = re.search(r'class="place"[^>]*>\s*(\d[\d\s,.]*?)\s*\.\s*</span>', li_content)
         if not pos_match:
             continue
         
         # Extract points
-        points_match = re.search(r'<span class="pirateBooty"[^>]*>([\d\s,]+?)\s*&nbsp;', li_content)
+        points_match = re.search(r'<span class="pirateBooty"[^>]*>\s*(\d[\d\s,.]*?)\s*&nbsp;', li_content)
         if not points_match:
             continue
         
@@ -770,8 +784,8 @@ def parse_ranking_from_html(html):
             name = name_match.group(1).strip()
         
         if pos_match and points_match:
-            position = int(pos_match.group(1))
-            points_str = points_match.group(1).replace(' ', '').replace('\xa0', '').replace('\u00a0', '').replace(',', '')
+            position = int(re.sub(r'\D', '', pos_match.group(1)))
+            points_str = re.sub(r'\D', '', points_match.group(1))
             try:
                 points = int(points_str)
                 entry = {
