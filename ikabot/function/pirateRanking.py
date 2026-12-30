@@ -64,39 +64,6 @@ def get_saved_pastebin_config(session):
         return None
 
 
-def ranking_fingerprint(ranking):
-    """Stable fingerprint of a ranking's (position, name, points) triples, used
-    to detect a fetch that came back suspiciously identical to a previous
-    successful run (usually a sign the response was stale/cached rather than
-    the ranking genuinely not moving)."""
-    key = "|".join(
-        "{}:{}:{}".format(e["position"], e["name"], e["points"]) for e in ranking
-    )
-    return hashlib.md5(key.encode("utf-8")).hexdigest()
-
-
-def get_last_ranking_snapshot(session):
-    """Load this account's last successfully published ranking fingerprint/date."""
-    try:
-        sessionData = session.getSessionData()
-        return sessionData.get("pirateRankingSnapshot")
-    except Exception:
-        return None
-
-
-def save_ranking_snapshot(session, fingerprint):
-    """Persist this account's ranking fingerprint so the next run can detect a stale repeat."""
-    try:
-        sessionData = session.getSessionData()
-        sessionData["pirateRankingSnapshot"] = {
-            "fingerprint": fingerprint,
-            "date": datetime.now().strftime("%Y-%m-%d"),
-        }
-        session.setSessionData(sessionData)
-    except Exception:
-        pass
-
-
 def pirateRanking(session, event, stdin_fd, predetermined_input):
     """
     Parameters
@@ -342,35 +309,11 @@ def do_it(session, save_file=True, send_telegram=False, send_pastebin=False, pas
         except OSError as e:
             print("Could not save the unparsed response: {}".format(e))
 
-    # Detect a fetch that came back byte-identical to the last successful run
-    # on a different day - almost always means we got a stale/cached response
-    # rather than the ranking genuinely freezing (real Puntos de rapiña move
-    # a lot day to day). If detected, we still write the local file below for
-    # debugging, but we skip publishing it (Telegram/Pastebin) so a stale
-    # report never overwrites good data on the shared paste.
-    stale_detected = False
-    new_fingerprint = None
-    if ranking_data and "ranking" in ranking_data:
-        new_fingerprint = ranking_fingerprint(ranking_data["ranking"])
-        last_snapshot = get_last_ranking_snapshot(session)
-        today_str = datetime.now().strftime("%Y-%m-%d")
-        if (
-            last_snapshot
-            and last_snapshot.get("fingerprint") == new_fingerprint
-            and last_snapshot.get("date") != today_str
-        ):
-            stale_detected = True
-            print(
-                "WARNING: ranking data is identical to the last successful run "
-                "on {} - looks stale/cached, not a fresh fetch. Skipping "
-                "Telegram/Pastebin publish for this run.".format(last_snapshot.get("date"))
-            )
-
     # Check if ranking data is valid
-    skip_coordinates = stale_detected
+    skip_coordinates = False
     zero_points = False
     parse_failed = False
-    if ranking_data and "ranking" in ranking_data and not stale_detected:
+    if ranking_data and "ranking" in ranking_data:
         ranking = ranking_data["ranking"]
         own_username = session.username if hasattr(session, 'username') else None
 
@@ -389,7 +332,7 @@ def do_it(session, save_file=True, send_telegram=False, send_pastebin=False, pas
             if all_zero and len(ranking) > 0:
                 print("All players in ranking have 0 points. Skipping coordinate collection.")
                 skip_coordinates = True
-    elif not stale_detected:
+    else:
         # If no ranking data or parsing failed, skip coordinates
         print("Ranking data could not be parsed or is invalid. Skipping coordinate collection.")
         skip_coordinates = True
@@ -457,13 +400,6 @@ def do_it(session, save_file=True, send_telegram=False, send_pastebin=False, pas
             report_lines.append("Reason: {}".format(ranking_data["error"]))
         report_lines.append("Note: This may happen when your account has 0 points in ranking.")
     
-    if stale_detected:
-        report_lines.insert(
-            0,
-            "*** WARNING: this fetch is identical to a previous day's report - "
-            "looks stale/cached, NOT published to Telegram/Pastebin. ***\n",
-        )
-
     report_content = "\n".join(report_lines) + "\n"
 
     # Save to file. Named per account + timestamp (used to be a single fixed
@@ -480,12 +416,6 @@ def do_it(session, save_file=True, send_telegram=False, send_pastebin=False, pas
         with open(report_path, "w", encoding="utf-8") as f:
             f.write(report_content)
         print("Report saved to: {}".format(report_path))
-
-    if stale_detected:
-        # Don't touch Telegram or the shared Pastebin with data we don't
-        # trust; the local file above still has it for debugging.
-        print("Ranking update skipped (stale data).")
-        return
 
     if zero_points or parse_failed:
         if zero_points:
@@ -526,9 +456,6 @@ def do_it(session, save_file=True, send_telegram=False, send_pastebin=False, pas
                 sendToBot(session, "Pirate Ranking updated on Pastebin: {}".format(paste_url))
         except Exception as e:
             print("Error sending to Pastebin: {}".format(e))
-
-    if new_fingerprint:
-        save_ranking_snapshot(session, new_fingerprint)
 
     print("Ranking update completed.")
 
