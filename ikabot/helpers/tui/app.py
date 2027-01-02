@@ -864,11 +864,13 @@ class IkabotTUI:
             return []
         attached: List[Dict[str, Any]] = []
         meta = metadata or {}
-        for acc in worlds:
+        for i, acc in enumerate(worlds, 1):
             mundo = str(acc.get("mundo", ""))
             servidor = str(acc.get("servidor", ""))
             player = str(acc.get("name") or acc.get("username") or "")
             world_spec = f"s{mundo}-{servidor}" if mundo and servidor else None
+            count = f" ({i} of {len(worlds)})" if len(worlds) > 1 else ""
+            render_tui_loading("Add Account", f"Connecting {player} @ {world_spec}{count}...")
             try:
                 summary = await self.client.attach_session(
                     email=email or None,
@@ -1070,6 +1072,7 @@ class IkabotTUI:
             if proxy or email:  # without the email, blank must not remove the proxy it has
                 login_kwargs["proxy"] = proxy
 
+        render_tui_loading("Add Account", "Looking for the accounts of this email...")
         cancelled, res = await self._run_cancellable_subtask(
             self.client.login_with_token(gf_token, email=email, **login_kwargs),
             cancel_notice="Cancelled adding account.",
@@ -1164,6 +1167,7 @@ class IkabotTUI:
             await self.client.set_lobby_proxy(lob_email, proxy or None)
         world_entries: List[Dict[str, Any]] = []
         if chosen_lobby.get("has_lobby_token"):
+            render_tui_loading("Add Account", "Looking for the accounts of this email...")
             try:
                 live = await self.client.list_lobby_accounts(lob_email or "default_user")
                 world_entries = live.get("accounts") or []
@@ -1483,6 +1487,7 @@ class IkabotTUI:
             )
         if not login_res:
             return None
+        render_tui_loading("Add Account", "Looking for the accounts of this email...")
         tok_res = await self.client.login_with_token(
             login_res["gf_token"], email=login_res["email"], **kwargs
         )

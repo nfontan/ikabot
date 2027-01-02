@@ -14,7 +14,11 @@ module in non-TTY / CI environments never loads terminal drivers.
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+import asyncio
+import os
 import re
+import sys
+import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 from ikabot.helpers import gui
@@ -76,21 +80,97 @@ _active_tui_output: Optional[Any] = None
 _alt_screen_registered: bool = False
 
 
+_LOADING_DELAY = 0.3  # a faster answer shows the next screen directly, without a flash
+_LOADING_FRAME_TIME = 0.1
+
+
+def _loading_frames(output: Any) -> str:
+    """Characters of the animation: the font of the classic Windows console has no braille."""
+    try:
+        if os.name == "nt" and not os.environ.get("WT_SESSION"):
+            return "|/-\\"
+        "⠋".encode(output.encoding())
+    except Exception:
+        return "|/-\\"
+    return "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+
+def _discard_typed_keys() -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            while msvcrt.kbhit():
+                msvcrt.getwch()
+        else:
+            import termios
+
+            termios.tcflush(sys.stdin, termios.TCIFLUSH)
+    except Exception:
+        pass
+
+
 class _PersistentAltScreenOutput:
     """Proxy wrapping a prompt_toolkit Output so consecutive full-screen
     Applications remain inside a single alternate screen buffer without
-    flashing the user's shell between screens."""
+    flashing the user's shell between screens.
+
+    Between two screens it shows that ikabot is working: every screen calls
+    ``quit_alternate_screen`` when it closes and ``enter_alternate_screen`` when it opens."""
 
     def __init__(self, real_output: Any) -> None:
         self._real = real_output
+        self.screen_title = ""
+        self._loading_timer: Optional[asyncio.TimerHandle] = None
+        self._loading_since = 0.0
 
     def enter_alternate_screen(self) -> None:
+        if self._loading_timer is not None and time.monotonic() - self._loading_since > _LOADING_DELAY:
+            # a second Enter while waiting would choose something in the screen that opens now
+            _discard_typed_keys()
+        self.stop_loading()
+        self.screen_title = ""
         self._real.erase_screen()
         self._real.cursor_goto(0, 0)
 
     def quit_alternate_screen(self) -> None:
         # Stay in alternate screen until tui_screen_session exits.
-        pass
+        self.start_loading(self.screen_title, "Working...", delay=_LOADING_DELAY)
+
+    def start_loading(self, title: str, message: str, delay: float = 0) -> None:
+        """Show ``message`` with an animation until the next screen opens."""
+        self.stop_loading()
+        self._loading_since = time.monotonic()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        frames = _loading_frames(self._real)
+        size = None
+        frame = 0
+
+        def draw() -> None:
+            nonlocal size, frame
+            new_size = _output_size(self._real)
+            seconds = int(time.monotonic() - self._loading_since)
+            text = f"{frames[frame % len(frames)]} {message}"
+            if seconds >= 2:
+                text += f"  {seconds}s"
+            _draw_loading(self._real, title, text, erase=new_size != size)
+            size = new_size
+            frame += 1
+            if loop is not None:
+                self._loading_timer = loop.call_later(_LOADING_FRAME_TIME, draw)
+
+        if delay and loop is not None:
+            self._loading_timer = loop.call_later(delay, draw)
+        elif not delay:
+            draw()
+
+    def stop_loading(self) -> None:
+        if self._loading_timer is not None:
+            self._loading_timer.cancel()
+            self._loading_timer = None
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._real, name)
@@ -131,6 +211,7 @@ def suspend_tui_screen() -> Iterator[None]:
         return
 
     real_out = getattr(proxy, "_real", proxy)
+    stop_tui_loading()
     _active_tui_output = None
     try:
         real_out.show_cursor()
@@ -168,6 +249,7 @@ def suspend_tui_screen() -> Iterator[None]:
         except Exception:
             pass
         _active_tui_output = proxy
+        proxy.quit_alternate_screen()  # the screen is empty until the next one opens
 
 
 @contextmanager
@@ -206,6 +288,7 @@ def tui_screen_session(output: Any = None) -> Iterator[Optional[Any]]:
     try:
         yield proxy
     finally:
+        proxy.stop_loading()
         _active_tui_output = prev_output
         try:
             real_out.show_cursor()
@@ -226,31 +309,40 @@ def tui_screen_session(output: Any = None) -> Iterator[Optional[Any]]:
 
 
 def render_tui_loading(title: str, message: str = "Loading...") -> None:
-    """Render a minimal loading header + message inside the persistent alt-screen.
+    """Show a header + animated message in the persistent alt-screen until the next screen opens.
 
     No-op on non-TTY / when no ``tui_screen_session`` is active (never imports
     ``prompt_toolkit`` on non-TTY pipes).
     """
-    out = _active_tui_output
-    if out is None:
-        return
+    if _active_tui_output is not None:
+        _active_tui_output.start_loading(title, message)
+
+
+def stop_tui_loading() -> None:
+    """Stop the animation before writing to the screen without opening a new one."""
+    if _active_tui_output is not None:
+        _active_tui_output.stop_loading()
+
+
+def _output_size(out: Any) -> Any:
+    try:
+        return out.get_size()
+    except Exception:
+        return None
+
+
+def _draw_loading(out: Any, title: str, message: str, erase: bool) -> None:
     try:
         from prompt_toolkit.formatted_text import FormattedText
-        from prompt_toolkit.output import Output
         from prompt_toolkit.shortcuts import print_formatted_text
         from prompt_toolkit.styles import Style
 
-        width = 80
-        try:
-            size = out.get_size()
-            if size and size.columns:
-                width = max(1, int(size.columns))
-        except Exception:
-            pass
+        size = _output_size(out)
+        width = max(1, int(size.columns)) if size and size.columns else 80
         header = _format_header_bar(title)
         padded_header = header[:width].ljust(width)
-        target_out = out if isinstance(out, Output) else getattr(out, "_real", out)
-        out.erase_screen()
+        if erase:
+            out.erase_screen()
         out.cursor_goto(0, 0)
         out.hide_cursor()
         print_formatted_text(
@@ -263,9 +355,10 @@ def render_tui_loading(title: str, message: str = "Loading...") -> None:
                 ]
             ),
             style=Style.from_dict(TUI_STYLE),
-            output=target_out,
+            output=out,
             end="",
         )
+        out.erase_down()  # keys typed while waiting
     except Exception:
         try:
             out.show_cursor()
@@ -369,6 +462,8 @@ def _use_ptk(input_obj: Any, output_obj: Any) -> bool:
 def _format_header_bar(title: str) -> str:
     """Build the unified 1-row top header bar derived from ``gui.get_active_session()``."""
     clean_title = " ".join(str(title or "").splitlines()).strip()
+    if _active_tui_output is not None:
+        _active_tui_output.screen_title = clean_title
     active = gui.get_active_session()
     acct_part = ""
     if active is not None:

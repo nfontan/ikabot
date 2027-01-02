@@ -46,8 +46,9 @@ def _plain_input(msg: str, password: bool = False) -> str:
 async def _raw_prompt(msg: str, *, default: str = "", password: bool = False) -> str:
     if is_interactive_tty():
         from prompt_toolkit import PromptSession
-        from ikabot.helpers.tui.components import get_tui_output
+        from ikabot.helpers.tui.components import get_tui_output, stop_tui_loading
 
+        stop_tui_loading()
         tui_out = get_tui_output()
         session = PromptSession(output=tui_out) if tui_out is not None else PromptSession()
         return await session.prompt_async(msg, default=default, is_password=password)
